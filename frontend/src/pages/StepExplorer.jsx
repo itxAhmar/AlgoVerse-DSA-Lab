@@ -1,0 +1,27 @@
+import React, { useRef } from 'react';
+import {
+  Activity, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, BarChart3, Binary,
+  BookOpen, Boxes, BrainCircuit, Braces, Check, ChevronDown, ChevronLeft, ChevronRight,
+  CircleHelp, Clock3, Code2, Compass, Cpu, Database, Download, FlaskConical, Gauge,
+  GitBranch, Github, GraduationCap, Home, Layers3, LayoutDashboard, List, Menu, Network,
+  Pause, Play, Plus, RefreshCw, RotateCcw, Search, Settings2, Shuffle, SkipBack,
+  SkipForward, SlidersHorizontal, Sparkles, Square, Trophy, Upload, UserRound, X,
+  Zap, Target, FileText, CircleDot, Workflow, Trash2, Eye, EyeOff, Save, CheckCircle2,
+  AlertTriangle, Terminal, ChevronUp, MousePointer2, Command, TimerReset, Maximize2,
+} from 'lucide-react';
+import ArrayViz from '../components/ArrayViz.jsx';
+import Metric from '../components/Metric.jsx';
+import PageHeader from '../components/PageHeader.jsx';
+import { api, algorithmNames } from '../lib/api.js';
+import { PageMotion, Glass, ActionButton, SelectField, NumberField, EmptyState, SectionTitle, StepControls } from '../components/ui.jsx';
+import { complexityInfo } from '../lib/complexity.js';
+
+export default function StepExplorerPage({ activeRun, stepIndex, setStepIndex, playing, setPlaying, runAgain, busy, onGoSorting, stepSpeed, setStepSpeed }) {
+  const result=activeRun?.result; const step=result?.steps?.[stepIndex]; const explorerRef=useRef(null);
+  const codeLines=result?(complexityInfo[result.algorithm]?.code||['Inspect the current state.','Apply the algorithm rule.','Record the resulting state.']):[];
+  const lineMap={compare:1,swap:2,pass:0,minimum:3,divide:1,merge:4,pivot:1,partition:2,midpoint:2,found:3,'not-found':4,'discard-left':4,'discard-right':4};
+  const activeCodeLine=Math.min(Math.max(0,codeLines.length-1),Math.max(0,lineMap[step?.type]??0));
+  return <PageMotion><PageHeader eyebrow="LEARNING TOOLS / TRACE" title="Step Explorer" description="Slow the process down. Inspect each state, action, and code cue." action={<span className="data-count-pill"><Workflow size={14}/>{result?result.steps.length+' states':'No trace loaded'}</span>} />
+    {result?<><Glass className="explorer-top"><div><span className="eyebrow">ACTIVE TRACE</span><h2>{algorithmNames[result.algorithm] || result.algorithm}</h2><p>{result.steps.length} recorded states · Python step recorder</p></div><div className="explorer-actions"><div className="trace-source"><span>ACTIVE TRACE</span><b>{algorithmNames[result.algorithm]||result.algorithm}</b></div><SelectField label="Speed" value={String(stepSpeed)} onChange={v=>setStepSpeed(Number(v))} options={[{value:'0.5',label:'0.5×'},{value:'1',label:'1×'},{value:'1.5',label:'1.5×'},{value:'2',label:'2×'}]}/><ActionButton variant="outline" icon={Maximize2} onClick={()=>{if(!document.fullscreenElement)explorerRef.current?.requestFullscreen?.().catch(()=>{});else document.exitFullscreen?.();}}>Fullscreen</ActionButton><ActionButton variant="outline" icon={RotateCcw} onClick={()=>{setPlaying(true);setStepIndex(0);}}>Replay</ActionButton><ActionButton icon={Play} onClick={runAgain} disabled={busy}>Run again</ActionButton></div></Glass><div className="explorer-grid" ref={explorerRef}><Glass className="explorer-visual"><div className="explorer-progress"><span>TRACE PROGRESS</span><b>{stepIndex+1} / {result.steps.length}</b></div><div className="progress-track"><i style={{width:`${((stepIndex+1)/Math.max(1,result.steps.length))*100}%`}}/></div><ArrayViz values={step?.array||result.sortedArray} active={step?.indices||[]}/><StepControls count={result.steps.length} index={stepIndex} setIndex={setStepIndex} playing={playing} setPlaying={setPlaying}/><div className="step-message"><span className="step-tag">{step?.type||'DONE'}</span><p>{step?.message||'Trace completed.'}</p></div></Glass><Glass className="explorer-code"><SectionTitle title="Operation details" detail="Synchronized with the highlighted state."/><div className="code-window"><div className="code-window-top"><span/><span/><span/><small>TRACE / {step?.type?.toUpperCase()||'COMPLETE'}</small></div><div className="code-lines">{codeLines.map((line,i)=><div className={i===activeCodeLine?'code-line current':'code-line'} key={i}><b>{String(i+1).padStart(2,'0')}</b><code>{line}</code>{i===activeCodeLine&&<span>●</span>}</div>)}</div></div><div className="metric-detail-list"><div><span>Current action</span><b>{step?.type||'Complete'}</b></div><div><span>Indices involved</span><b>{step?.indices?.join(', ')||'—'}</b></div><div><span>Pass number</span><b>{step?.passNumber??'—'}</b></div></div></Glass></div><Glass className="timeline-panel"><SectionTitle title="Step timeline" detail="Select any recorded state to jump directly to it."/><div className="timeline-strip">{result.steps.slice(0,160).map((s,i)=><button key={i} className={`timeline-dot ${i===stepIndex?'current':''} ${s.type==='swap'?'swap':s.type==='found'?'found':''}`} title={`${i+1}. ${s.type}`} onClick={()=>{setPlaying(false);setStepIndex(i);}}>{i+1}</button>)}</div>{result.steps.length>160&&<p className="subtle-note">Showing the first 160 navigation markers. All {result.steps.length} states remain accessible with previous/next controls.</p>}</Glass></>:<Glass><EmptyState title="No active trace" detail="Run a sorting algorithm first. Its complete step history will appear here."/><div className="center-action"><ActionButton icon={SlidersHorizontal} onClick={onGoSorting}>Open Sorting Lab</ActionButton></div></Glass>}
+  </PageMotion>;
+}
