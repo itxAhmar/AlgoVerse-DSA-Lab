@@ -1,163 +1,103 @@
-"""AlgoVerse API — Python is the source of truth for algorithm execution."""
-from __future__ import annotations
-from statistics import mean
-from typing import Any, Literal
+"""Smart DS Tutor backend - FastAPI + SQLite. Built by Muhammad Ahmar."""
+import hashlib, hmac, os, secrets, sqlite3, datetime
+from pathlib import Path
 from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, field_validator
-from algorithms.searching import linear_search, binary_search
-from algorithms.sorting import SORTERS
-from data_structures import array_ds, linked_list, stack, queue, trees, graphs
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from Algorithms.bubble_sort import bubble_sort
+from Algorithms.selection_sort import selection_sort
+from Algorithms.insertion_sort import insertion_sort
+from Algorithms.merge_sort import merge_sort
+from Algorithms.quick_sort import quick_sort
+from Algorithms.linear_search import linear_search
+from Algorithms.binary_search import binary_search
 
-app = FastAPI(
-    title="AlgoVerse API",
-    description="Step-recorded searching, sorting, benchmarking and data-structure operations.",
-    version="1.0.0",
-)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["*"],
-)
+BASE=Path(__file__).resolve().parent.parent
+DB=BASE/"database.db"
+app=FastAPI(title="Smart DS Tutor", version="1.0.0")
+SORTS={"bubble":bubble_sort,"selection":selection_sort,"insertion":insertion_sort,"merge":merge_sort,"quick":quick_sort}
+SEARCH={"linear":linear_search,"binary":binary_search}
+META={"bubble":("Bubble Sort","O(n^2)","O(1)"),"selection":("Selection Sort","O(n^2)","O(1)"),"insertion":("Insertion Sort","O(n^2)","O(1)"),"merge":("Merge Sort","O(n log n)","O(n)"),"quick":("Quick Sort","O(n log n)","O(log n)"),"linear":("Linear Search","O(n)","O(1)"),"binary":("Binary Search","O(log n)","O(1)")}
 
-class ValuesRequest(BaseModel):
-    values: list[int] = Field(min_length=0, max_length=500)
-    @field_validator("values")
-    @classmethod
-    def values_are_bounded(cls, values: list[int]) -> list[int]:
-        if any(abs(v) > 1_000_000 for v in values):
-            raise ValueError("Values must be between -1,000,000 and 1,000,000.")
-        return values
+def db():
+    c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; return c
+def hash_pw(pw,salt=None):
+    salt=salt or secrets.token_hex(16)
+    return salt, hashlib.pbkdf2_hmac("sha256",pw.encode(),bytes.fromhex(salt),120000).hex()
+def init_db():
+    c=db()
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT UNIQUE,role TEXT,salt TEXT,password_hash TEXT);
+    CREATE TABLE IF NOT EXISTS assignments(id INTEGER PRIMARY KEY,title TEXT,description TEXT,created_by TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY,username TEXT,action TEXT,details TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS results(id INTEGER PRIMARY KEY,username TEXT,algorithm TEXT,comparisons INTEGER,swaps INTEGER,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS datasets(id INTEGER PRIMARY KEY,name TEXT,data TEXT,created_at TEXT);
+    """)
+    for user,role,pw in [("Muhammad Arshad","teacher","teacher123"),("Muhammad Ahmar","student","student123")]:
+        if not c.execute("SELECT 1 FROM users WHERE username=?",(user,)).fetchone():
+            salt,h=hash_pw(pw); c.execute("INSERT INTO users(username,role,salt,password_hash) VALUES(?,?,?,?)",(user,role,salt,h))
+    c.commit(); c.close()
+init_db()
+def log(user,action,details=""):
+    c=db(); c.execute("INSERT INTO activity(username,action,details,created_at) VALUES(?,?,?,?)",(user,action,details,datetime.datetime.now().isoformat())); c.commit(); c.close()
 
-class SearchRequest(ValuesRequest):
-    target: int
-    autoSort: bool = True
-
-class SortRequest(ValuesRequest):
-    algorithm: Literal["bubble", "selection", "merge", "quick"]
-
-class RaceRequest(ValuesRequest):
-    algorithms: list[Literal["bubble", "selection", "merge", "quick"]] = Field(min_length=2, max_length=4)
-    runs: int = Field(default=3, ge=1, le=9)
-
-class ComparisonRequest(ValuesRequest):
-    algorithms: list[Literal["linear", "binary", "bubble", "selection", "merge", "quick"]] = Field(min_length=2, max_length=6)
-    target: int = 0
-    autoSort: bool = True
-    runs: int = Field(default=3, ge=1, le=9)
-
-class StructureRequest(BaseModel):
-    structure: Literal["array", "linked-list", "stack", "queue", "tree", "graph"]
-    operation: str
-    state: Any = None
-    value: Any = None
-    index: int | None = None
-    mode: Literal["singly", "doubly", "circular"] = "singly"
-    source: str | None = None
-    target: str | None = None
+class Login(BaseModel): username:str; password:str; role:str="student"
+class SortReq(BaseModel): algorithm:str; data:list[int]; username:str="Muhammad Ahmar"
+class SearchReq(BaseModel): algorithm:str; data:list[int]; target:int; username:str="Muhammad Ahmar"
+class RaceReq(BaseModel): algorithm_a:str; algorithm_b:str; data:list[int]; username:str="Muhammad Ahmar"
+class Assignment(BaseModel): title:str; description:str=""; created_by:str="Muhammad Arshad"
+class Activity(BaseModel): username:str; action:str; details:str=""
 
 @app.get("/api/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "engine": "python", "service": "AlgoVerse API"}
+def health(): return {"status":"ok","app":"Smart DS Tutor","algorithms":list(META)}
+@app.post("/api/login")
+def login(r:Login):
+    c=db(); u=c.execute("SELECT * FROM users WHERE username=? AND role=?",(r.username,r.role)).fetchone(); c.close()
+    if not u: raise HTTPException(401,"User not found")
+    _,h=hash_pw(r.password,u["salt"])
+    if not hmac.compare_digest(h,u["password_hash"]): raise HTTPException(401,"Incorrect password")
+    log(r.username,"login",r.role); return {"ok":True,"username":r.username,"role":r.role}
+@app.post("/api/sort")
+def sort(r:SortReq):
+    if r.algorithm not in SORTS: raise HTTPException(400,"Unknown algorithm")
+    res=SORTS[r.algorithm](r.data); name,tc,sc=META[r.algorithm]
+    c=db(); c.execute("INSERT INTO results(username,algorithm,comparisons,swaps,created_at) VALUES(?,?,?,?,?)",(r.username,name,res["comparisons"],res["swaps"],datetime.datetime.now().isoformat())); c.commit(); c.close()
+    log(r.username,"sort",name); return {**res,"algorithm":name,"time_complexity":tc,"space_complexity":sc}
+@app.post("/api/search")
+def search(r:SearchReq):
+    if r.algorithm not in SEARCH: raise HTTPException(400,"Unknown algorithm")
+    res=SEARCH[r.algorithm](r.data,r.target); name,tc,sc=META[r.algorithm]
+    log(r.username,"search",name); return {**res,"algorithm":name,"time_complexity":tc,"space_complexity":sc}
+@app.post("/api/race")
+def race(r:RaceReq):
+    def run(k):
+        if k in SORTS: return SORTS[k](r.data)
+        if k in SEARCH: return SEARCH[k](r.data, r.data[0] if r.data else 0)
+        raise HTTPException(400,"Unknown algorithm")
+    a,b=run(r.algorithm_a),run(r.algorithm_b)
+    winner=r.algorithm_a if a["comparisons"]<=b["comparisons"] else r.algorithm_b
+    log(r.username,"race",f"{r.algorithm_a} vs {r.algorithm_b}")
+    return {"a":{**a,"algorithm":META[r.algorithm_a][0],"time_complexity":META[r.algorithm_a][1],"space_complexity":META[r.algorithm_a][2]},
+            "b":{**b,"algorithm":META[r.algorithm_b][0],"time_complexity":META[r.algorithm_b][1],"space_complexity":META[r.algorithm_b][2]},"winner":winner}
+@app.get("/api/assignments")
+def assignments():
+    c=db(); rows=[dict(x) for x in c.execute("SELECT * FROM assignments ORDER BY id DESC")]; c.close(); return rows
+@app.post("/api/assignments")
+def add_assignment(r:Assignment):
+    c=db(); cur=c.execute("INSERT INTO assignments(title,description,created_by,created_at) VALUES(?,?,?,?)",(r.title,r.description,r.created_by,datetime.datetime.now().isoformat())); c.commit(); c.close()
+    log(r.created_by,"assignment_created",r.title); return {"ok":True,"id":cur.lastrowid}
+@app.post("/api/activity")
+def add_activity(r:Activity): log(r.username,r.action,r.details); return {"ok":True}
+@app.get("/api/activity")
+def activity():
+    c=db(); rows=[dict(x) for x in c.execute("SELECT * FROM activity ORDER BY id DESC LIMIT 200")]; c.close(); return rows
+@app.get("/api/results")
+def results():
+    c=db(); rows=[dict(x) for x in c.execute("SELECT * FROM results ORDER BY id DESC LIMIT 200")]; c.close(); return rows
 
-@app.get("/api/algorithms")
-def algorithms() -> dict[str, Any]:
-    return {"searching": ["linear", "binary"], "sorting": list(SORTERS.keys()),
-            "engine": "python", "stepRecording": True}
-
-@app.post("/api/lab/search/{algorithm}")
-def run_search(algorithm: Literal["linear", "binary"], payload: SearchRequest) -> dict[str, Any]:
-    try:
-        if algorithm == "linear":
-            return linear_search(payload.values, payload.target)
-        return binary_search(payload.values, payload.target, payload.autoSort)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-@app.post("/api/lab/sort")
-def sort_lab(payload: SortRequest) -> dict[str, Any]:
-    try:
-        return SORTERS[payload.algorithm](payload.values)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-@app.post("/api/lab/race")
-def algorithm_race(payload: RaceRequest) -> dict[str, Any]:
-    try:
-        results = []
-        for algorithm in dict.fromkeys(payload.algorithms):
-            timing_samples = []
-            first_result = None
-            for _ in range(payload.runs):
-                run = SORTERS[algorithm](payload.values)
-                timing_samples.append(float(run["metrics"]["executionTimeMs"]))
-                if first_result is None:
-                    first_result = run
-            assert first_result is not None
-            first_result["metrics"]["meanExecutionTimeMs"] = round(mean(timing_samples), 4)
-            first_result["metrics"]["benchmarkRuns"] = payload.runs
-            first_result["metrics"]["timingSamplesMs"] = [round(x, 4) for x in timing_samples]
-            results.append(first_result)
-        winner = min(results, key=lambda item: item["metrics"]["meanExecutionTimeMs"])
-        return {"results": results, "winner": winner["algorithm"],
-                "note": "Timing is hardware- and load-dependent; operation counts are more stable for small datasets."}
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-@app.post("/api/lab/compare")
-def compare_algorithms(payload: ComparisonRequest) -> dict[str, Any]:
-    try:
-        results = []
-        for algorithm in dict.fromkeys(payload.algorithms):
-            samples = []
-            first_result = None
-            for _ in range(payload.runs):
-                if algorithm == "linear":
-                    current = linear_search(payload.values, payload.target)
-                elif algorithm == "binary":
-                    current = binary_search(payload.values, payload.target, payload.autoSort)
-                else:
-                    current = SORTERS[algorithm](payload.values)
-                samples.append(float(current["metrics"]["executionTimeMs"]))
-                if first_result is None:
-                    first_result = current
-            assert first_result is not None
-            metrics = first_result["metrics"]
-            metrics.setdefault("swaps", 0)
-            metrics.setdefault("arrayWrites", 0)
-            metrics["meanExecutionTimeMs"] = round(mean(samples), 4)
-            metrics["benchmarkRuns"] = payload.runs
-            first_result["taskType"] = "search" if algorithm in ("linear", "binary") else "sort"
-            first_result["metrics"] = metrics
-            results.append(first_result)
-        return {
-            "results": results,
-            "runs": payload.runs,
-            "note": "Search and sorting algorithms solve different tasks. Compare their own operation counts and complexity; do not treat cross-task runtime as a universal ranking. Binary Search auto-sorts a copy when enabled."
-        }
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-@app.post("/api/structures/operate")
-def structure_operation(payload: StructureRequest) -> dict[str, Any]:
-    try:
-        args = (payload.state, payload.operation, payload.value, payload.index)
-        if payload.structure == "array":
-            return array_ds.operate(*args)
-        if payload.structure == "linked-list":
-            return linked_list.operate(*args, mode=payload.mode)
-        if payload.structure == "stack":
-            return stack.operate(payload.state, payload.operation, payload.value)
-        if payload.structure == "queue":
-            return queue.operate(payload.state, payload.operation, payload.value)
-        if payload.structure == "tree":
-            return trees.operate(payload.state, payload.operation, payload.value)
-        return graphs.operate(payload.state, payload.operation, payload.source, payload.target, payload.value)
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)
+app.mount("/frontend", StaticFiles(directory=BASE/"frontend"), name="frontend")
+@app.get("/")
+def home(): return FileResponse(BASE/"frontend/index.html")
+if __name__=="__main__":
+    import uvicorn; uvicorn.run(app,host="127.0.0.1",port=8000)
