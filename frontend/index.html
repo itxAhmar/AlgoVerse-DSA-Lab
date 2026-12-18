@@ -912,7 +912,15 @@ function sdtGet(k,d){try{var v=localStorage.getItem(k);return v?JSON.parse(v):d}
 function sdtSet(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
 function sdtEsc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
 function sdtTime(t){try{return new Date(t).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})}catch(e){return ''}}
+function sdtApi(path,opts){
+  opts=opts||{};opts.credentials='same-origin';
+  opts.headers=Object.assign({'Content-Type':'application/json','X-SDT-Request':'1'},opts.headers||{});
+  return fetch(path,opts);
+}
 function sdtLog(type,detail){
+  if(SDT.user&&type!=='Login'){
+    try{sdtApi('/api/activity',{method:'POST',body:JSON.stringify({action:String(type).slice(0,50),details:String(detail||'').slice(0,500)})}).catch(function(){})}catch(e){}
+  }
   if(SDT.role!=='student')return;
   var log=sdtGet('sdt_activity',[]);
   log.push({t:Date.now(),type:type,detail:String(detail||''),user:SDT.user||'student'});
@@ -992,6 +1000,7 @@ function startSession(role,user,quiet){
   gateClearTimers();
   applyRoleUI();
   if(!quiet&&role==='student')sdtLog('Login','Student signed in to the Smart Learning System.');
+  syncServerAssignments();syncServerActivity();
   if(window.botReact)botReact('happy');
 }
 function loginNext(){
@@ -1011,7 +1020,28 @@ function tryLogin(){
   var pw=p?p.value:'';
   if(!pw){loginFail('Please enter your password.',2);return}
   var e=document.getElementById('loginErr2');if(e)e.textContent='';
-  startSession(loginRole,u,false);
+  var remember=!!(document.getElementById('loginRemember')&&document.getElementById('loginRemember').checked);
+  function doLogin(){
+    return sdtApi('/api/login',{method:'POST',body:JSON.stringify({username:u,password:pw,role:loginRole,remember:remember})})
+      .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d}})})
+      .then(function(x){
+        if(!x.ok){loginFail((x.d&&x.d.detail)||'Login failed. Check your username, role and password.',2);return}
+        startSession(x.d.role,x.d.username,false);
+      });
+  }
+  sdtApi('/api/setup/status').then(function(r){return r.json()}).then(function(st){
+    if(st&&st.needs_setup){
+      if(loginRole!=='teacher'){loginFail('First run: the teacher must create the teacher account first (choose Teacher, then set a password of at least 8 characters).',2);return}
+      if(pw.length<8){loginFail('First run setup: choose a teacher password of at least 8 characters.',2);return}
+      return sdtApi('/api/setup',{method:'POST',body:JSON.stringify({teacher_username:u,teacher_password:pw})})
+        .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d}})})
+        .then(function(x){
+          if(!x.ok){loginFail((x.d&&x.d.detail)||'Setup failed.',2);return}
+          return doLogin();
+        });
+    }
+    return doLogin();
+  }).catch(function(){loginFail('Server not reachable. Start the app with run.bat / run.sh, then sign in.',2)});
 }
 var nb=document.getElementById('loginNextBtn');if(nb)nb.onclick=loginNext;
 var lb=document.getElementById('loginBtn');if(lb)lb.onclick=tryLogin;
@@ -1021,7 +1051,7 @@ var lp=document.getElementById('loginPass');if(lp)lp.addEventListener('keydown',
 var eye=document.getElementById('loginEye');if(eye)eye.onclick=function(){var p=document.getElementById('loginPass');if(!p)return;var show=p.type==='password';p.type=show?'text':'password';eye.setAttribute('aria-label',show?'Hide password':'Show password');p.focus()};
 var fg=document.getElementById('loginForgot');if(fg)fg.onclick=function(ev){ev.preventDefault();loginFail(loginRole==='teacher'?'Please contact the university IT department to reset the teacher password.':'Forgot your password? Please ask your teacher, Muhammad Arshad, to reset it for you.',2)};
 var gg=document.getElementById('loginGoogle');if(gg)gg.onclick=function(){var m=document.getElementById('loginMsg');if(m)m.textContent='Please sign in with your teacher or student account above.'};
-var lo=document.getElementById('logoutBtn');if(lo)lo.onclick=function(){try{sessionStorage.removeItem('sdt_session');localStorage.removeItem('sdt_session')}catch(e){}location.reload()};
+var lo=document.getElementById('logoutBtn');if(lo)lo.onclick=function(){try{sessionStorage.removeItem('sdt_session');localStorage.removeItem('sdt_session')}catch(e){}try{sdtApi('/api/logout',{method:'POST'}).catch(function(){}).then(function(){location.reload()})}catch(e){location.reload()}};
 // ---------- Assignments ----------
 function renderAssignments(){
   var el=document.getElementById('assignList');if(!el)return;
@@ -1036,6 +1066,7 @@ function renderAssignments(){
   el.querySelectorAll('[data-complete]').forEach(function(b){b.onclick=function(){
     var list2=seedAssignments();
     list2.forEach(function(a){if(a.id===+b.dataset.complete){a.done=true;a.doneAt=Date.now()}});
+    try{sdtApi('/api/assignments/'+(+b.dataset.complete)+'/complete',{method:'POST'}).catch(function(){})}catch(e){}
     sdtSet('sdt_assignments',list2);
     renderAssignments();renderTeacher();
     sdtLog('Assignment','Completed assignment: '+(list2.filter(function(x){return x.id===+b.dataset.complete})[0]||{}).title);
@@ -1069,6 +1100,7 @@ function renderTeacher(){
       return '<div class="glass assign-card"><h3 style="margin:0 0 4px">'+sdtEsc(a.title)+'</h3><p style="margin:0 0 8px"><span class="pill">'+sdtEsc(a.topic)+'</span>'+due+' '+status+'</p><p style="margin:0 0 10px">'+sdtEsc(a.desc)+'</p><button class="btn small" data-delassign="'+a.id+'">Delete Assignment</button></div>';
     }).join(''):'<div class="glass card"><p>No assignments posted yet — use the form above to post the first one.</p></div>';
     al.querySelectorAll('[data-delassign]').forEach(function(b){b.onclick=function(){
+      try{sdtApi('/api/assignments/'+(+b.dataset.delassign),{method:'DELETE'}).catch(function(){})}catch(e){}
       var l2=seedAssignments().filter(function(a){return a.id!==+b.dataset.delassign});
       sdtSet('sdt_assignments',l2);renderTeacher();renderAssignments();
       var m=document.getElementById('vipPostMsg');if(m)m.textContent='Assignment deleted.';
@@ -1081,7 +1113,10 @@ if(postBtn)postBtn.onclick=function(){
   var msg=document.getElementById('vipPostMsg');
   if(!title){if(msg){msg.style.color='var(--red)';msg.textContent='Please write an assignment title first.'}return}
   var list=seedAssignments();
-  list.push({id:Date.now(),title:title,topic:document.getElementById('vipTopic').value,desc:document.getElementById('vipDesc').value.trim(),due:document.getElementById('vipDue').value,createdAt:Date.now(),done:false,doneAt:0});
+  var newAssign={id:Date.now(),title:title,topic:document.getElementById('vipTopic').value,desc:document.getElementById('vipDesc').value.trim(),due:document.getElementById('vipDue').value,createdAt:Date.now(),done:false,doneAt:0};
+  list.push(newAssign);
+  try{sdtApi('/api/assignments',{method:'POST',body:JSON.stringify({title:newAssign.title,description:newAssign.desc,topic:newAssign.topic,due:newAssign.due})})
+    .then(function(r){return r.json()}).then(function(d){if(d&&d.id){newAssign.id=d.id;sdtSet('sdt_assignments',seedAssignments().map(function(a){return a.title===newAssign.title&&a.createdAt===newAssign.createdAt?newAssign:a}))}}).catch(function(){})}catch(e){}
   sdtSet('sdt_assignments',list);
   document.getElementById('vipTitle').value='';document.getElementById('vipDesc').value='';document.getElementById('vipDue').value='';
   if(msg){msg.style.color='var(--green)';msg.textContent='Assignment posted — it is now visible on the student Assignments page.'}
@@ -1160,18 +1195,45 @@ document.querySelectorAll('.tab').forEach(function(t){t.addEventListener('click'
   if(t.dataset.page==='assignments')renderAssignments();
 })});
 window.addEventListener('storage',function(e){if(e.key==='sdt_activity'||e.key==='sdt_assignments'||e.key==='sdt_points'){renderTeacher();renderAssignments()}});
+// ---------- Server sync (assignments + teacher activity view) ----------
+function syncServerAssignments(){
+  if(!SDT.user)return;
+  sdtApi('/api/assignments').then(function(r){return r.ok?r.json():null}).then(function(rows){
+    if(!rows||!rows.length)return;
+    var local=seedAssignments();
+    var mapped=rows.map(function(a){
+      var prev=local.filter(function(x){return x.id===a.id})[0]||{};
+      return{id:a.id,title:a.title,topic:a.topic||'',desc:a.description||'',due:a.due||'',
+        createdAt:Date.parse(a.created_at)||prev.createdAt||Date.now(),
+        done:!!a.done||!!prev.done,doneAt:prev.doneAt||0};
+    });
+    sdtSet('sdt_assignments',mapped);renderAssignments();renderTeacher();
+  }).catch(function(){});
+}
+function syncServerActivity(){
+  if(SDT.role!=='teacher')return;
+  sdtApi('/api/activity').then(function(r){return r.ok?r.json():null}).then(function(rows){
+    if(!rows||!rows.length)return;
+    var mapped=rows.slice().reverse().map(function(a){
+      return{t:Date.parse(a.created_at)||Date.now(),type:a.action,detail:a.details||'',user:a.username};
+    });
+    sdtSet('sdt_activity',mapped);renderTeacher();
+  }).catch(function(){});
+}
 // ---------- Session restore or start the gate ----------
 (function(){
-  var sess=null;
-  try{sess=JSON.parse(sessionStorage.getItem('sdt_session')||localStorage.getItem('sdt_session')||'null')}catch(e){}
-  if(sess&&(sess.role==='teacher'||sess.role==='student')){
-    startSession(sess.role,sess.user,true);
-  }else{
-    document.body.classList.add('locked');
-    var g=document.getElementById('gate');if(g)g.hidden=false;
-    gateFit();
-  }
+  document.body.classList.add('locked');
+  var g=document.getElementById('gate');if(g)g.hidden=false;
+  gateFit();
   seedAssignments();renderAssignments();renderTeacher();
+  // The server session (HttpOnly cookie) decides; local storage alone
+  // never signs anyone in.
+  sdtApi('/api/me').then(function(r){return r.ok?r.json():null}).then(function(me){
+    if(me&&(me.role==='teacher'||me.role==='student'))startSession(me.role,me.username,true);
+  }).catch(function(){});
+  sdtApi('/api/setup/status').then(function(r){return r.json()}).then(function(st){
+    if(st&&st.needs_setup){var m=document.getElementById('loginMsg');if(m)m.textContent='First run: sign in as Teacher with a new password (at least 8 characters) to create the teacher account.'}
+  }).catch(function(){});
 })();
 </script>
 

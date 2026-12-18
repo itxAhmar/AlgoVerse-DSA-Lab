@@ -1,5 +1,25 @@
 # Changelog
 
+## v3.1 — 2026-12-18
+Security release (GitHub audit section 2.1). Frontend look and features preserved.
+
+- Removed hardcoded demo teacher/student credentials; accounts now come from
+  environment variables (`SMART_DS_TEACHER_PASSWORD` / `SMART_DS_ADMIN_PASSWORD`,
+  `SMART_DS_STUDENT_PASSWORD`) or the one-time first-run setup, stored as
+  PBKDF2-HMAC-SHA256 hashes
+- Server-side sessions (HttpOnly cookie + optional Bearer token); the login
+  page now authenticates against the backend and session restore is validated
+  by `GET /api/me` instead of trusting local storage
+- Teacher role required for assignment creation/deletion and user management;
+  students complete assignments and only see their own activity/results
+- Identity is derived from the session on every endpoint; caller-supplied
+  usernames are rejected, request schemas are validated (extra fields refused)
+- Race API declares no winner across unlike task types (sort vs search) and
+  reports its methodology
+- Added auth/API test suite (`tests/`) and GitHub Actions CI
+- README labels this repository as the canonical Smart DS Tutor source and
+  links the original AlgoVerse repository
+
 ## v3.0 — 2026-12-15
 Smart DS Tutor release, updating the AlgoVerse-DSA-Lab repository (previously AlgoVerse v2).
 
